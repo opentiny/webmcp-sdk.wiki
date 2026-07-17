@@ -43,6 +43,8 @@ OpenJDK 官方 JEP 422：Linux/RISC-V Port
 
 [https://openjdk.org/jeps/422](https://openjdk.org/jeps/422)
 
+![](https://github.com/user-attachments/assets/4a02d723-54a3-4c1c-a79a-269c54d3a57d)
+
 页面明确写明：
 
 将 JDK 移植到 Linux/RISC-V；
