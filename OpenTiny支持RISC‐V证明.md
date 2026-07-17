@@ -15,6 +15,8 @@ OpenTiny项目主要依赖chromium内核浏览器、Node.js/NPM、JAVA虚拟机�
 
 https://chromium.googlesource.com/chromium/src/build/config/+/master/riscv.gni
 
+<img width="1562" height="1208" alt="image" src="https://github.com/user-attachments/assets/828a59f1-d134-4f7e-84eb-8a1b6ebba992" />
+
 Chromium 的 RISC-V CI 跟踪问题：
 
 https://issues.chromium.org/issues/327877730
@@ -25,7 +27,7 @@ https://issues.chromium.org/issues/327877730
 
 Node.js 官方可以看到支持平台列表中包含了RISC-V：
 
-[https://github.com/nodejs/node/blob/main/BUILDING.md](https://github.com/nodejs/node/blob/main/BUILDING.md?utm_source=chatgpt.com)
+[https://github.com/nodejs/node/blob/main/BUILDING.md](https://github.com/nodejs/node/blob/main/BUILDING.md)
 
 <img width="2342" height="1722" alt="image" src="https://github.com/user-attachments/assets/4421336e-1cd1-4ba8-bb65-1c46883e795b" />
 
@@ -39,7 +41,7 @@ OpenJDK 已经将 Linux/RISC-V 64 位端口合入主线，从 JDK 19 开始提�
 
 OpenJDK 官方 JEP 422：Linux/RISC-V Port
 
-[https://openjdk.org/jeps/422](https://openjdk.org/jeps/422?utm_source=chatgpt.com)
+[https://openjdk.org/jeps/422](https://openjdk.org/jeps/422)
 
 页面明确写明：
 
