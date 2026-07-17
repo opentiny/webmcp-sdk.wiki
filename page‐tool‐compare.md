@@ -13,7 +13,18 @@
   'https://cdn.jsdelivr.net/npm/@page-agent/page-controller/+esm'
   )
 
-  await import('https://cdn.jsdelivr.net/npm/@opentiny/next-sdk/dist/runtime.js')
+  // const src = "http://localhost:8080/runtime.js";
+  const src = "https://cdn.jsdelivr.net/npm/@opentiny/next-sdk/dist/runtime.js";
+  if (!window.WebMCP && !window.registerPageAgentTool) {
+    await new Promise((r, j) => {
+      const s = document.createElement("script");
+      s.src = src;
+      s.onload = r;
+      s.onerror = j;
+      document.head.appendChild(s);
+    });
+  }
+
   if (WebMCP) {
     WebMCP.registerPageAgentTool()
   }
@@ -28,14 +39,24 @@
   async function getMyParserResult() {
     const mcpToolResult = await getMcp().executeTool('page-agent-tool', JSON.stringify({ action: 'browserState', responseMode: 'full' }))
     let content = ''
+    let mcpToolText = ''
     try {
-      const stateText = JSON.parse(mcpToolResult).content[0].text.split('浏览器状态: ')[1];
-      content = JSON.parse(stateText).content
+      mcpToolText = JSON.parse(mcpToolResult).content[0].text
     } catch (error) {
-      console.error('error tool result format')
+      console.error('parse mcp tool result error', error)
     }
+    try {
+      mcpToolText = mcpToolText.split('浏览器状态: ')[1];
+      content = JSON.parse(mcpToolText).content
+    } catch (error) {
+      console.error('browserState content[0].text is not json format')
+      mcpToolText = mcpToolText.match(/```yaml([\s\S]*?)```/)?.[1]?.trim() || ''
+    }
+    try {
+      content = JSON.parse(`"${mcpToolText}"`)
+    } catch (error) {}
     
-    return content;
+    return content.trim();
   }
 
   async function getPageAgentResult() {
