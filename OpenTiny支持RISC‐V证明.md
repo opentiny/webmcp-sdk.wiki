@@ -55,7 +55,7 @@ OpenJDK 官方 JEP 422：Linux/RISC-V Port
 目标配置是 RV64GV，即 RV64IMAFDV；
 该 JEP 在 JDK 19 中交付。
 
-OpenTiny JAVA项目在JDK 17以上版本都能正常运行。说明
+OpenTiny JAVA项目在JDK 17以上版本都能正常运行。
 
 ## 总结
 
