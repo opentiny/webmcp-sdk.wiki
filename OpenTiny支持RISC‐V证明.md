@@ -15,7 +15,7 @@ OpenTiny项目主要依赖chromium内核浏览器、Node.js/NPM、JAVA虚拟机�
 
 https://chromium.googlesource.com/chromium/src/build/config/+/master/riscv.gni
 
-<img width="1562" height="1208" alt="image" src="https://github.com/user-attachments/assets/828a59f1-d134-4f7e-84eb-8a1b6ebba992" />
+![](https://github.com/user-attachments/assets/828a59f1-d134-4f7e-84eb-8a1b6ebba992)
 
 Chromium 的 RISC-V CI 跟踪问题：
 
@@ -29,7 +29,7 @@ Node.js 官方可以看到支持平台列表中包含了RISC-V：
 
 [https://github.com/nodejs/node/blob/main/BUILDING.md](https://github.com/nodejs/node/blob/main/BUILDING.md)
 
-<img width="2342" height="1722" alt="image" src="https://github.com/user-attachments/assets/4421336e-1cd1-4ba8-bb65-1c46883e795b" />
+![](https://github.com/user-attachments/assets/4421336e-1cd1-4ba8-bb65-1c46883e795b)
 
 Nodejs包含NPM，也即说明Nodejs/NPM支持RISC-V。
 
