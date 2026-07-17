@@ -46,7 +46,10 @@
       console.error('parse mcp tool result error', error)
     }
     try {
-      mcpToolText = mcpToolText.split('浏览器状态: ')[1];
+      const prefix = '浏览器状态: '
+      if (mcpToolText.startsWith(prefix)) {
+         mcpToolText.substring(prefix)
+      }
       content = JSON.parse(mcpToolText).content
     } catch (error) {
       console.error('browserState content[0].text is not json format')
@@ -713,4 +716,5 @@
   render();
   await refresh();
 })();
+
 ```
