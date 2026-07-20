@@ -14,7 +14,7 @@
   )
 
   // const src = "http://localhost:8080/runtime.js";
-  const src = "https://cdn.jsdelivr.net/npm/@opentiny/next-sdk/dist/runtime.js";
+  const src = "https://unpkg.com/@opentiny/next-sdk@0.4/dist/runtime.js";
   if (!window.WebMCP && !window.registerPageAgentTool) {
     await new Promise((r, j) => {
       const s = document.createElement("script");
@@ -26,7 +26,7 @@
   }
 
   if (WebMCP) {
-    WebMCP.registerPageAgentTool()
+    WebMCP.registerPageAgentTool(WebMCP.consoleCloudPageAgentToolOptions)
   }
 
   const pageController = new PageController({
