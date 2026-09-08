@@ -15,54 +15,68 @@
 
 ## 二、 整体架构拓扑图
 
-系统分为三层：**外部 Agent 接入层**、**本地中间件 CLI 桥接层**、以及 **Chrome 浏览器端侧扩展层**。
+系统分为三层：**外部 Agent 接入层**、**本地中间件 CLI 桥接层**、以及 **Chrome 浏览器端侧扩展层**，支持**默认多工具模式（Tools 模式）**与**子 Agent 委托模式（Sub-Agent 模式）**灵活切换：
 
 ```mermaid
 flowchart TB
-    subgraph Layer1["外部 Agent 接入层"]
-        AgentClaude["Claude Desktop / Cursor<br/>(MCP Client - stdio)"]
-        AgentTerminal["终端命令行 / CI 脚本<br/>(robot-wxt-cli CLI)"]
+    subgraph Layer1["外部 Agent 接入层 (Claude Desktop / Cursor / Cline / Agent CLI)"]
+        direction LR
+        subgraph ModeTools["模式 A: 细粒度工具调度 (默认 Tools 模式)"]
+            AgentTools["主 Agent 亲自规划每一个动作<br/>• 单步调度页面原子工具<br/>• 细粒度标签页管理与导航"]
+        end
+        subgraph ModeAgent["模式 B: 高层任务委托 (--mode agent 子代理模式)"]
+            AgentSub["主 Agent 委托端侧自主闭环<br/>• 仅下发高层自然语言目标<br/>• 监听 progressToken 实时流式进度<br/>• 视觉截图与状态结果观测"]
+        end
     end
 
     subgraph Layer2["本地 CLI 桥接层 (@opentiny/robot-wxt-cli)"]
-        MCPServer["MCP Server (Stdio Transport)<br/>7 大标准浏览器控制工具"]
-        CLIClient["临时 CLI 客户端<br/>(Client 模式连入)"]
-        WSServer["WebSocket Server (127.0.0.1:18999)<br/>• HTTP Upgrade Origin 校验<br/>• Challenge-Response 握手认证"]
-        PoolManager["多实例连接池 (Instance Pool)<br/>• instances: Map<instanceId, BrowserInstance><br/>• activeInstanceId (当前聚焦窗口指针)"]
+        subgraph MCPServer["MCP Server (JSON-RPC over stdio)"]
+            direction TB
+            ModeRouter{"模式决策与工具收敛<br/>parseMcpServerMode"}
+            ToolsSetFull["全量工具集 (11 Tools)<br/>• browser_sub_agent_run<br/>• browser_state / screenshot<br/>• browser_tool_call<br/>• browser_tabs_* (5个)<br/>• browser_skills_* (2个)"]
+            ToolsSetAgent["收敛工具集 (3 Core Tools)<br/>• browser_sub_agent_run (任务委托)<br/>• browser_state (环境感知)<br/>• browser_screenshot (视觉校验)"]
+            StaticResources["MCP Resources (只读静态知识)<br/>• skills://index (L1 技能清单索引)<br/>• skills://{name}/detail (L2 SOP 规范)"]
+        end
+
+        BridgeClient["ExtensionBridgeClient (自适应通信与连接池)<br/>• 优先连入扩展 ws://127.0.0.1:18999；缺省自动启动 WS Server 兜底<br/>• HMAC-SHA256 Challenge-Response 双向鉴权与协议版本协商<br/>• 多实例连接池 (Instance Pool) 与 OS 窗口焦点感知动态路由 (activeInstanceId)"]
     end
 
     subgraph Layer3["Chrome 浏览器端侧扩展层 (tiny-robot-wxt)"]
-        subgraph BrowserInstanceA["Chromium 实例 A (如日常工作 Chrome)"]
-            OffscreenA["Offscreen Document A<br/>• WS Client 常驻长连接<br/>• 25s SW 保活心跳"]
-            BGA["Background Service Worker A<br/>• 唯一 instanceId A<br/>• 窗口焦点监听 (onFocusChanged)<br/>• 逻辑 targetTabId 维护"]
-            SPA["Sidepanel Runtime A<br/>• WebMCP 工具执行器<br/>• Tiny Robot 端侧子代理"]
+        subgraph BrowserInstance["Chromium 浏览器实例 (活动窗口优先)"]
+            Offscreen["Offscreen Document (常驻长连接)<br/>• WebSocket Client/Server 通信保活<br/>• 每 25s 触发 SW 心跳，突破 MV3 30s 挂起限制"]
+            BG["Background Service Worker (系统内核路由)<br/>• 唯一 instanceId 维护与焦点监听 (onFocusChanged)<br/>• 页面截图 captureVisibleTab 与 Tabs 原生秒级处理<br/>• Sidepanel 存活心跳与未就绪 0ms 拦截"]
+            
+            subgraph Sidepanel["Sidepanel 运行时环境 (Tiny Robot Runtime)"]
+                direction TB
+                WebmcpProxy["WebMCP Proxy (页面原子工具执行器)<br/>• 负责注入与调用页面端 WebMCP 工具"]
+                PageAgent["Tiny Robot PageAgent (自主子代理内核)<br/>• 基于 ToolLoopAgent 的端侧自主规划<br/>• A11y 树检索 (searchTree) 与精准 DOM 操作<br/>• 实时回传 notification/sub_agent_progress 进度"]
+            end
         end
 
-        subgraph BrowserInstanceB["Chromium 实例 B (如 WXT Dev Profile)"]
-            OffscreenB["Offscreen Document B<br/>• WS Client 常驻长连接<br/>• 25s SW 保活心跳"]
-            BGB["Background Service Worker B<br/>• 唯一 instanceId B<br/>• 窗口焦点监听 (onFocusChanged)<br/>• 逻辑 targetTabId 维护"]
-            SPB["Sidepanel Runtime B<br/>• WebMCP 工具执行器<br/>• Tiny Robot 端侧子代理"]
-        end
-
-        Page["前台网页标签 (DOM / Accessibility Tree)"]
+        Page["前台目标网页 (DOM 树 / 页面 WebMCP / 可交互表单)"]
     end
 
-    AgentClaude <-->|stdio| MCPServer
-    AgentTerminal <--> CLIClient
-    MCPServer <--> WSServer
-    CLIClient <--> WSServer
-    WSServer <--> PoolManager
+    %% 连接关系
+    AgentTools -.->|stdio (tools 模式)| ModeRouter
+    AgentSub ==>|stdio (agent 模式)| ModeRouter
 
-    PoolManager <==>|当前激活实例优先路由| OffscreenB
-    PoolManager -.->|后台失焦实例| OffscreenA
+    ModeRouter -->|mode === 'tools'| ToolsSetFull
+    ModeRouter -->|mode === 'agent'| ToolsSetAgent
+    ModeRouter --- StaticResources
 
-    OffscreenA <-->|PluginMessage / 内部消息| BGA
-    BGA <-->|WS_BRIDGE_SIDEPANEL_*| SPA
-    SPA <-->|DOM 交互 / 键盘模拟| Page
+    ToolsSetFull --> BridgeClient
+    ToolsSetAgent --> BridgeClient
+    StaticResources --> BridgeClient
 
-    OffscreenB <-->|PluginMessage / 内部消息| BGB
-    BGB <-->|WS_BRIDGE_SIDEPANEL_*| SPB
-    SPB <-->|DOM 交互 / 键盘模拟| Page
+    BridgeClient <==>|WebSocket 握手认证与指令路由| Offscreen
+    Offscreen <-->|内部消息 (runtime.sendMessage)| BG
+    BG <-->|WS_BRIDGE_SIDEPANEL_*| Sidepanel
+
+    Sidepanel -.->|原子工具执行| WebmcpProxy
+    Sidepanel ==>|高层任务委托| PageAgent
+
+    WebmcpProxy <-->|executeScript / 脚本代理| Page
+    PageAgent <==>|A11y 树观测 / click / fill / hover| Page
 ```
 
 ---
@@ -163,19 +177,19 @@ sequenceDiagram
 
 ---
 
-### 时序图 3：工具调用与子代理端侧执行阶段（以在百度输入框填充为例）
+### 时序图 3：子代理端侧自主执行与流式进度回传（以打开百度输入框填充为例）
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant Agent as 第三方 Agent / CLI
-    participant CLI as robot-wxt-cli
+    participant Agent as 外部主 Agent (Claude / Cursor)
+    participant CLI as robot-wxt-cli (MCP Server)
     participant Offscreen as Offscreen (当前激活实例)
     participant BG as Background Service Worker
-    participant SP as Sidepanel (Agent Runtime)
+    participant SP as Sidepanel (PageAgent 内核)
     participant Page as 目标页面 (百度)
 
-    Agent->>CLI: agent run "在搜索输入框中输入 我是高手" -t 1318349110
+    Agent->>CLI: tools/call: browser_sub_agent_run { instruction: "打开百度填充：我是超人" }<br/>_meta: { progressToken: "token-1" }
     CLI->>Offscreen: JSON-RPC 请求 { method: "sub_agent/run", id: "1", params: { ... } }
     Offscreen->>BG: PluginMessage (WS_BRIDGE_REQUEST)
 
@@ -185,15 +199,26 @@ sequenceDiagram
         CLI-->>Agent: 快速报错，无需等待 30 秒超时
     else Sidepanel 已就绪
         BG->>SP: WS_BRIDGE_SIDEPANEL_REQUEST
-        Note over SP,Page: Tiny Robot 子代理执行端侧规划 Loop (4 步)
-        SP->>Page: 1. 读取页面 Accessibility Tree
-        SP->>Page: 2. 定位搜索框 #chat-textarea
-        SP->>Page: 3. 聚焦输入框并模拟真实输入 "我是高手"
-        SP->>Page: 4. 校验状态确定任务完成
-        SP-->>BG: WS_BRIDGE_SIDEPANEL_RESPONSE { success: true, filled: "我是高手" }
+        
+        Note over SP,Page: 端侧 PageAgent 启动 ToolLoop 自主规划循环
+        SP->>Page: 1. 读取页面无障碍树 (action: "browserState")
+        Page-->>SP: 返回页面 ARIA 语义树 (含 textbox #14)
+
+        opt 流式进度推送 (带有 progressToken)
+            SP->>BG: WS_BRIDGE_PROGRESS { step: 1, message: "已定位百度搜索输入框..." }
+            BG->>Offscreen: WS_BRIDGE_PROGRESS
+            Offscreen->>CLI: notification/sub_agent_progress
+            CLI-->>Agent: MCP 协议通知: notifications/progress { progress: 1, total: 8 }
+        end
+
+        SP->>Page: 2. 聚焦输入框并填充文本 (action: "fill", index: 14, text: "我是超人")
+        SP->>Page: 3. 搜索树节点校验变更 (action: "searchTree", query: "textbox")
+        Page-->>SP: 确认 textbox 值为 "我是超人"
+
+        SP-->>BG: WS_BRIDGE_SIDEPANEL_RESPONSE { success: true, data: "文本已成功填充到搜索框..." }
         BG-->>Offscreen: WS_BRIDGE_RESPONSE
         Offscreen-->>CLI: JSON-RPC 成功响应
-        CLI-->>Agent: 任务完成输出结果
+        CLI-->>Agent: MCP 工具调用完成返回 (Task Completed)
     end
 ```
 
@@ -243,9 +268,24 @@ sequenceDiagram
     "id": "1",
     "method": "sub_agent/run",
     "params": {
-      "instruction": "在搜索输入框中输入 我是高手",
+      "instruction": "打开百度填充：我是超人",
       "tabId": 1318349110,
-      "maxSteps": 10
+      "maxSteps": 8,
+      "progressToken": "token-xyz"
+    }
+  }
+  ```
+- **过程进度推送报文（Server -> Client 流式通知）**：
+  ```json
+  {
+    "jsonrpc": "2.0",
+    "method": "notification/sub_agent_progress",
+    "params": {
+      "requestId": "1",
+      "progressToken": "token-xyz",
+      "step": 1,
+      "total": 8,
+      "message": "正在获取页面状态并定位输入框..."
     }
   }
   ```
@@ -257,27 +297,28 @@ sequenceDiagram
     "result": {
       "success": true,
       "status": "completed",
-      "data": "已完成。在百度首页的搜索输入框中成功输入了\"我是高手\"。",
+      "data": "文本\"我是超人\"已成功填充到百度搜索框（textbox #14 的值为\"我是超人\"）。",
       "stepsUsed": 4,
-      "maxSteps": 10
+      "maxSteps": 8
     }
   }
   ```
 
 ---
 
-## 六、 支持的标准化能力一览
+## 六、 支持的标准化能力与模式收敛一览
 
-| 类别 | 方法 / 工具名 | 功能说明 | 依赖组件 |
-| :--- | :--- | :--- | :--- |
-| **页面状态** | `browser/state` | 快速采集当前标签页 URL、标题、所有打开页签及注入的 WebMCP 工具列表 | Background (3s 降级保护) |
-| **页面截图** | `browser/screenshot` | 截取当前活跃标签页可视区域截图，返回 base64 PNG/JPEG，供外部 Agent 视觉感知页面 | Background 原生 |
-| **标签管理** | `browser/tabs` | 支持 `open`、`close`、`switch`、`back`、`forward`、`list` | Background 原生极速处理 |
-| **工具调用** | `tool/call` | 执行网页通过 WebMCP 标准暴露的受控工具（如 `page-agent-tool` 等） | Sidepanel 运行时 |
-| **技能索引** | `skills://index` | MCP Resource L1：获取扩展注册的所有技能摘要（连接即可读，极低 Token 消耗） | Background 缓存极速返回 |
-| **技能详情** | `skills://{name}/detail` | MCP Resource L2：按需获取特定技能的完整 SOP 说明与执行指南 | Background 缓存极速返回 |
-| **技能资源** | `skills://{name}/{path}` | MCP Resource L3：读取技能关联的深度上下文与规范文本 | Background 缓存极速返回 |
-| **子代理委托** | `sub_agent/run` | 将复杂任务委托给扩展内 Tiny Robot 子代理端侧闭环执行，支持 MCP progressToken 实时进度推送 | Sidepanel Agent Loop |
+| 类别 | MCP 方法 / 工具名 | 功能说明 | 默认 Tools 模式 | 子 Agent 模式 | 依赖组件 |
+| :--- | :--- | :--- | :-: | :-: | :--- |
+| **子代理委托** | `browser_sub_agent_run` | 将高层长流程任务委托给扩展内 Tiny Robot 子代理端侧自主规划执行，支持 MCP progressToken 流式通知 | ✅ 暴露 | ✅ 暴露 | Sidepanel PageAgent |
+| **页面状态** | `browser_state` | 快速采集当前标签页 URL、标题、所有打开页签及注入的 WebMCP 工具列表 | ✅ 暴露 | ✅ 暴露 | Background (3s 降级保护) |
+| **页面截图** | `browser_screenshot` | 截取可视区域截图，返回 base64 PNG/JPEG，供外部 Agent 视觉感知页面 | ✅ 暴露 | ✅ 暴露 | Background 原生 |
+| **原子工具调用** | `browser_tool_call` | 执行网页通过 WebMCP 标准暴露的受控原子工具（如 click、fill 等） | ✅ 暴露 | ❌（收敛） | Sidepanel 运行时 |
+| **标签页管理** | `browser_tabs_*` | 细粒度控制标签页：`open`、`close`、`switch`、`back`、`forward` | ✅ 暴露 | ❌（收敛） | Background 原生极速处理 |
+| **技能清单索引** | `browser_skills_list` | 检索扩展中已维护的所有 Skills 技能简短清单（极低 Token） | ✅ 暴露 | ❌（收敛） | Background 原生 |
+| **技能详情读取** | `browser_skills_read` | 按需获取特定技能的完整 SOP 执行指令与规范契约 | ✅ 暴露 | ❌（收敛） | Background 原生 |
+| **MCP Resource** | `skills://index` | 静态只读资源：技能清单索引（连接即可读，极低 Token 消耗） | ✅ 保留 | ✅ 保留 | Background 缓存 |
+| **MCP Resource** | `skills://{name}/detail` | 静态只读资源：特定技能的完整 SOP 规则与执行指南 | ✅ 保留 | ✅ 保留 | Background 缓存 |
 
 ---
 
@@ -285,6 +326,7 @@ sequenceDiagram
 
 本方案已在真实 Chrome 环境与自动化测试中得到全量验证：
 
-1. **多实例无缝切换**：在日常 Chrome 与 WXT Dev 浏览器之间点击切换窗口，CLI 请求均 100% 精准路由至当前处于激活状态的浏览器窗口。
-2. **端到端自动化完成**：成功通过 `robot-wxt-cli` 调度打开百度并驱动端侧子代理在 4 步内自主识别元素并在搜索框键入“我是高手”。
-3. **安全与稳定性**：非法 Origin 拦截率 100%；未认证消息丢弃率 100%；Sidepanel 未打开时秒级（0ms）报错返回；所有核心单元测试（12/12 passed）与扩展集成测试（365/365 passed）全部通过。
+1. **双模式自适应切换**：支持默认的 11 工具全控制模式，以及专为减少大模型上下文开销打造的 3 核心工具子 Agent 模式（`--mode agent`）。
+2. **多实例无缝切换**：在日常 Chrome 与 WXT Dev 浏览器之间点击切换窗口，CLI 请求均 100% 精准路由至当前处于激活状态的浏览器窗口。
+3. **端到端自动化完成**：成功通过标准 MCP Stdio Client 调度子代理自主执行“打开百度填充：我是超人”，端侧自主完成 A11y 树提取、输入框定位、文本填充与结果验证闭环。
+4. **安全与稳定性**：非法 Origin 拦截率 100%；未认证消息丢弃率 100%；Sidepanel 未打开时秒级（0ms）报错返回；全量单元测试（21 项 CLI 测试 + 405 项扩展测试）全部绿灯。
