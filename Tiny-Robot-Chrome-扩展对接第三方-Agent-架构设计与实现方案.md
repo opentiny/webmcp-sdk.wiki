@@ -33,9 +33,9 @@ flowchart TB
         subgraph MCPServer["MCP Server (JSON-RPC over stdio)"]
             direction TB
             ModeRouter{"模式决策与工具收敛<br/>parseMcpServerMode"}
-            ToolsSetFull["全量工具集 (11 Tools)<br/>• browser_sub_agent_run<br/>• browser_state / screenshot<br/>• browser_tool_call<br/>• browser_tabs_* (5个)<br/>• browser_skills_* (2个)"]
-            ToolsSetAgent["收敛工具集 (3 Core Tools)<br/>• browser_sub_agent_run (任务委托)<br/>• browser_state (环境感知)<br/>• browser_screenshot (视觉校验)"]
-            StaticResources["MCP Resources (只读静态知识)<br/>• skills://index (L1 技能清单索引)<br/>• skills://{name}/detail (L2 SOP 规范)"]
+            ToolsSetFull["全量工具集: 11 Tools<br/>• browser_sub_agent_run<br/>• browser_state / screenshot<br/>• browser_tool_call<br/>• browser_tabs_*<br/>• browser_skills_*"]
+            ToolsSetAgent["收敛工具集: 3 Core Tools<br/>• browser_sub_agent_run<br/>• browser_state<br/>• browser_screenshot"]
+            StaticResources["MCP Resources: 静态知识<br/>• skills://index: L1 技能清单索引<br/>• skills://name/detail: L2 SOP 规范"]
         end
 
         BridgeClient["ExtensionBridgeClient (自适应通信与连接池)<br/>• 优先连入扩展 ws://127.0.0.1:18999；缺省自动启动 WS Server 兜底<br/>• HMAC-SHA256 Challenge-Response 双向鉴权与协议版本协商<br/>• 多实例连接池 (Instance Pool) 与 OS 窗口焦点感知动态路由 (activeInstanceId)"]
@@ -45,7 +45,7 @@ flowchart TB
         subgraph BrowserInstance["Chromium 浏览器实例 (活动窗口优先)"]
             Offscreen["Offscreen Document (常驻长连接)<br/>• WebSocket Client/Server 通信保活<br/>• 每 25s 触发 SW 心跳，突破 MV3 30s 挂起限制"]
             BG["Background Service Worker (系统内核路由)<br/>• 唯一 instanceId 维护与焦点监听 (onFocusChanged)<br/>• 页面截图 captureVisibleTab 与 Tabs 原生秒级处理<br/>• Sidepanel 存活心跳与未就绪 0ms 拦截"]
-            
+
             subgraph Sidepanel["Sidepanel 运行时环境 (Tiny Robot Runtime)"]
                 direction TB
                 WebmcpProxy["WebMCP Proxy (页面原子工具执行器)<br/>• 负责注入与调用页面端 WebMCP 工具"]
@@ -57,11 +57,11 @@ flowchart TB
     end
 
     %% 连接关系
-    AgentTools -.->|stdio (tools 模式)| ModeRouter
-    AgentSub ==>|stdio (agent 模式)| ModeRouter
+    AgentTools -.->|stdio: tools 模式| ModeRouter
+    AgentSub ==>|stdio: agent 模式| ModeRouter
 
-    ModeRouter -->|mode === 'tools'| ToolsSetFull
-    ModeRouter -->|mode === 'agent'| ToolsSetAgent
+    ModeRouter -->|tools 模式| ToolsSetFull
+    ModeRouter -->|agent 模式| ToolsSetAgent
     ModeRouter --- StaticResources
 
     ToolsSetFull --> BridgeClient
@@ -69,7 +69,7 @@ flowchart TB
     StaticResources --> BridgeClient
 
     BridgeClient <==>|WebSocket 握手认证与指令路由| Offscreen
-    Offscreen <-->|内部消息 (runtime.sendMessage)| BG
+    Offscreen <-->|内部消息| BG
     BG <-->|WS_BRIDGE_SIDEPANEL_*| Sidepanel
 
     Sidepanel -.->|原子工具执行| WebmcpProxy
@@ -199,7 +199,7 @@ sequenceDiagram
         CLI-->>Agent: 快速报错，无需等待 30 秒超时
     else Sidepanel 已就绪
         BG->>SP: WS_BRIDGE_SIDEPANEL_REQUEST
-        
+
         Note over SP,Page: 端侧 PageAgent 启动 ToolLoop 自主规划循环
         SP->>Page: 1. 读取页面无障碍树 (action: "browserState")
         Page-->>SP: 返回页面 ARIA 语义树 (含 textbox #14)
@@ -309,7 +309,7 @@ sequenceDiagram
 ## 六、 支持的标准化能力与模式收敛一览
 
 | 类别 | MCP 方法 / 工具名 | 功能说明 | 默认 Tools 模式 | 子 Agent 模式 | 依赖组件 |
-| :--- | :--- | :--- | :-: | :-: | :--- |
+| :--- | :--- | :--- | :---: | :---: | :--- |
 | **子代理委托** | `browser_sub_agent_run` | 将高层长流程任务委托给扩展内 Tiny Robot 子代理端侧自主规划执行，支持 MCP progressToken 流式通知 | ✅ 暴露 | ✅ 暴露 | Sidepanel PageAgent |
 | **页面状态** | `browser_state` | 快速采集当前标签页 URL、标题、所有打开页签及注入的 WebMCP 工具列表 | ✅ 暴露 | ✅ 暴露 | Background (3s 降级保护) |
 | **页面截图** | `browser_screenshot` | 截取可视区域截图，返回 base64 PNG/JPEG，供外部 Agent 视觉感知页面 | ✅ 暴露 | ✅ 暴露 | Background 原生 |
