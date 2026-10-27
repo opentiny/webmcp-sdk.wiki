@@ -24,13 +24,47 @@
 
 ### 1.1 方案对比总览
 
-| 方案 | 代表产品 | 原理 | 优点 | 缺点 |
-|------|----------|------|------|------|
-| **CDP（Chrome DevTools Protocol）** | Puppeteer、Playwright、Browser Use | 通过 Node.js 连接 Chrome 调试端口，直接操作 DOM、网络、执行 JS | 能力强、无需扩展、适合自动化测试 | 独立进程，无法共享用户登录态/Cookie；用户无法同时手工操作；需要 headless 或特权启动 |
-| **浏览器扩展（Extension API）** | 本项目 Tiny Robot、各类爬虫扩展 | 作为 Chrome 扩展注入页面，调用 `chrome.tabs/scripting` API | 与用户当前浏览器完全共享状态（登录、Cookie、历史） | 扩展沙箱限制，无法直接访问文件系统、执行本地命令；Extension Service Worker 30s 休眠 |
-| **屏幕截图+视觉模型** | Computer Use (Claude)、OmniParser | AI 对屏幕截图做识别，模拟鼠标键盘操作 | 通用性极强，无需关心底层技术 | 速度慢、成本高、坐标精度差、不支持隐藏元素 |
-| **浏览器内置 AI（Web AI API）** | Chrome Built-in AI | 浏览器原生 LLM，可直接读取 DOM | 零延迟、离线可用 | 能力受限、模型固定、非所有浏览器支持 |
-| **WebSocket 桥接（本方案）** | ws-bridge + webmcp-cli | 扩展作为 WS Client 连接本地 CLI WS Server，通过 JSON-RPC 2.0 双向互通 | 兼顾扩展权限（共享用户态）+ 本地 Agent 能力（文件/命令执行）；无需 CDP headless | 需要本地安装 CLI；多了一跳网络（虽然是本地 loopback） |
+> 五种主流方案的快速横向对比（✅ 支持 / ❌ 不支持 / ⚠️ 有限支持）
+
+| 方案 | 用户登录态 | 本地命令 | 人机协同 | 通用性 | 代表产品 |
+|------|:---:|:---:|:---:|:---:|------|
+| CDP（Puppeteer/Playwright）| ❌ | ❌ | ❌ | ✅ | Browser Use、Playwright |
+| 浏览器扩展 API | ✅ | ❌ | ✅ | ⚠️ | Tiny Robot、油猴脚本 |
+| 屏幕截图 + 视觉模型 | ✅ | ❌ | ✅ | ✅ | Computer Use、OmniParser |
+| 浏览器内置 AI | ✅ | ❌ | ✅ | ❌ | Chrome Built-in AI |
+| **WS 桥接（本方案）** | ✅ | ✅ | ✅ | ✅ | **ws-bridge + webmcp-cli** |
+
+**各方案详细说明：**
+
+**① CDP（Chrome DevTools Protocol）**  
+- 代表：Puppeteer、Playwright、Browser Use  
+- 原理：Node.js 通过调试端口直连 Chrome，操作 DOM、网络请求、执行 JS  
+- 优点：能力强大，无需安装扩展，适合全自动化测试场景  
+- 缺点：独立进程启动，无法共享用户登录态/Cookie；需要 `--remote-debugging-port` 特权标志  
+
+**② 浏览器扩展 API**  
+- 代表：本项目 Tiny Robot、各类爬虫扩展  
+- 原理：作为 Chrome 扩展注入页面，调用 `chrome.tabs/scripting` API  
+- 优点：与用户浏览器完全共享状态（登录、Cookie、历史记录）  
+- 缺点：扩展沙箱限制，无法访问文件系统、执行本地命令；Service Worker 存在 30s 休眠问题  
+
+**③ 屏幕截图 + 视觉模型**  
+- 代表：Computer Use (Claude)、OmniParser  
+- 原理：AI 识别屏幕截图，模拟鼠标键盘操作  
+- 优点：通用性极强，无需关心底层技术栈  
+- 缺点：速度慢、成本高、坐标精度差、不支持隐藏元素  
+
+**④ 浏览器内置 AI（Web AI API）**  
+- 代表：Chrome Built-in AI  
+- 原理：浏览器原生 LLM，可直接读取页面 DOM  
+- 优点：零延迟、离线可用  
+- 缺点：能力受限、模型固定、非所有浏览器支持  
+
+**⑤ WebSocket 桥接（本方案）**  
+- 代表：ws-bridge + webmcp-cli  
+- 原理：扩展作为 WS Client 连接本地 CLI WS Server，通过 JSON-RPC 2.0 双向互通  
+- 优点：兼顾扩展权限（共享用户态）和本地 Agent 能力（文件读写、命令执行）；无需 CDP headless  
+- 缺点：需要用户本地安装 CLI；多一跳本地 loopback 网络
 
 ### 1.2 CDP 方案的核心痛点
 
@@ -221,10 +255,13 @@ sequenceDiagram
 
 ### 4.2 Token 管理规则
 
-| 端 | 存储位置 | 优先级 |
-|------|----------|--------|
-| CLI Server | `~/.robot-wxt/bridge-token` (0600 权限) | 命令行参数 > 环境变量 `ROBOT_WXT_BRIDGE_TOKEN` > 磁盘文件 > 随机生成 |
-| 扩展端 | `browser.storage.local['ws_bridge_token']` | 存储已有值 > 随机生成并持久化 |
+**CLI Server 端**
+- 存储位置：`~/.robot-wxt/bridge-token`（权限 0600，仅当前用户可读）
+- 优先级：命令行参数 → 环境变量 `ROBOT_WXT_BRIDGE_TOKEN` → 磁盘文件 → 随机生成
+
+**扩展端**
+- 存储位置：`browser.storage.local` 中的 `ws_bridge_token` 字段
+- 优先级：已存储值 → 随机生成并持久化
 
 **用户只需做一件事**：在扩展侧边栏设置页将 Token 设置为与 CLI 一致。
 
@@ -346,17 +383,17 @@ BashRiskLevel.BLOCKED        ── rm / / rm ~ / mkfs / dd (绝对硬阻断)
 
 ### 7.2 多层安全机制
 
-| 层级 | 机制 | 位置 |
-|------|------|------|
-| 网络层 | 仅绑定 `127.0.0.1`，拒绝外网访问 | CLI `WebSocketServer` |
-| 来源校验 | `verifyClient` 仅允许 `chrome-extension://` 源 | CLI `bridge-client.ts` |
-| 认证层 | HMAC-SHA256 Challenge-Response | 握手协议 |
-| 防时序攻击 | `timingSafeEqual()` 常量时间比较 | CLI `bridge-client.ts` |
-| 协议兼容 | Major 版本不匹配时双端拒绝握手 | `protocol.ts` |
-| URL 白名单 | tab open 只允许 `http://` 或 `https://` | Background `handleTabOpen()` |
-| 路径安全 | 禁止 `..` 路径穿越 | `host-bash-tool.ts` |
-| 命令红线 | 绝对阻断危险命令（`rm /` 等） | `bash-guardrail.ts` |
-| 权限收敛 | `execute_host_bash` 仅对 `main` Agent 可见 | `host-bash-tool.ts` agentScopes |
+| # | 层级 | 机制描述 |
+|---|------|----------|
+| 1 | 网络隔离 | 仅绑定 127.0.0.1，拒绝任何外网访问 |
+| 2 | 来源校验 | verifyClient 仅允许 chrome-extension:// 或 moz-extension:// 来源 |
+| 3 | HMAC 认证 | HMAC-SHA256 Challenge-Response 握手，Token 派生共享密钥 |
+| 4 | 防时序攻击 | timingSafeEqual() 常量时间比较，防止 timing side-channel |
+| 5 | 协议版本锁 | Major 版本不匹配时双端均拒绝握手（关闭码 4002） |
+| 6 | URL 白名单 | tabs.open 仅允许 http / https 协议，禁止 file:// 和 chrome:// |
+| 7 | 路径安全 | 禁止 .. 路径穿越逃逸出已授权工作空间 |
+| 8 | 命令红线 | BLOCKED 级别命令（rm / 等）硬阻断，任何模式均不可绕过 |
+| 9 | 权限收敛 | execute_host_bash 工具仅对 main Agent 可见，子 Agent 无权调用 |
 
 ---
 
@@ -498,15 +535,22 @@ Background 路由决策：哪些本地处理，哪些转发 Sidepanel
 
 ## 附录：核心文件索引
 
-| 文件 | 路径 | 核心职责 |
-|------|------|----------|
-| [background.ts](file:///Users/zhengzhichao/Desktop/opentiny/web-agent-enterprise/packages/robot-wxt/src/plugins/built-in/ws-bridge/background.ts) | ws-bridge/ | WS 连接管理、请求路由 |
-| [ws-client.ts](file:///Users/zhengzhichao/Desktop/opentiny/web-agent-enterprise/packages/robot-wxt/src/plugins/built-in/ws-bridge/ws-client.ts) | ws-bridge/ | WebSocket 客户端、握手、心跳 |
-| [sidepanel.ts](file:///Users/zhengzhichao/Desktop/opentiny/web-agent-enterprise/packages/robot-wxt/src/plugins/built-in/ws-bridge/sidepanel.ts) | ws-bridge/ | 页面工具调用、子代理执行 |
-| [protocol.ts](file:///Users/zhengzhichao/Desktop/opentiny/web-agent-enterprise/packages/robot-wxt/src/plugins/built-in/ws-bridge/protocol.ts) | ws-bridge/ | 协议常量（端口、版本、CLI 命令） |
-| [types.ts](file:///Users/zhengzhichao/Desktop/opentiny/web-agent-enterprise/packages/robot-wxt/src/plugins/built-in/ws-bridge/types.ts) | ws-bridge/ | 所有消息类型定义 |
-| [host-bash-tool.ts](file:///Users/zhengzhichao/Desktop/opentiny/web-agent-enterprise/packages/robot-wxt/src/plugins/built-in/ws-bridge/host-bash-tool.ts) | ws-bridge/ | execute_host_bash 工具实现 |
-| [bash-guardrail.ts](file:///Users/zhengzhichao/Desktop/opentiny/web-agent-enterprise/packages/robot-wxt/src/plugins/built-in/ws-bridge/bash-guardrail.ts) | ws-bridge/ | Bash 命令风险评级与红线 |
-| [bridge-client.ts](file:///Users/zhengzhichao/Desktop/opentiny/next-sdk/packages/webmcp-cli/src/bridge/bridge-client.ts) | webmcp-cli/src/bridge/ | ExtensionBridgeClient（Server/Client 双模式） |
-| [mcp/server.ts](file:///Users/zhengzhichao/Desktop/opentiny/next-sdk/packages/webmcp-cli/src/mcp/server.ts) | webmcp-cli/src/mcp/ | MCP Server（CDP/WXT 双模式工具注册） |
-| [bridge/daemon.ts](file:///Users/zhengzhichao/Desktop/opentiny/next-sdk/packages/webmcp-cli/src/bridge/daemon.ts) | webmcp-cli/src/bridge/ | 守护进程管理（PID 文件、端口探测） |
+**ws-bridge 插件**（`packages/robot-wxt/src/plugins/built-in/ws-bridge/`）
+
+| 文件 | 核心职责 |
+|------|----------|
+| [background.ts](file:///Users/zhengzhichao/Desktop/opentiny/web-agent-enterprise/packages/robot-wxt/src/plugins/built-in/ws-bridge/background.ts) | WebSocket Client 管理、请求路由分发 |
+| [ws-client.ts](file:///Users/zhengzhichao/Desktop/opentiny/web-agent-enterprise/packages/robot-wxt/src/plugins/built-in/ws-bridge/ws-client.ts) | BackgroundWsBridgeClient：连接、握手、心跳保活 |
+| [sidepanel.ts](file:///Users/zhengzhichao/Desktop/opentiny/web-agent-enterprise/packages/robot-wxt/src/plugins/built-in/ws-bridge/sidepanel.ts) | 页面工具调用（tool/call、sub_agent/run） |
+| [protocol.ts](file:///Users/zhengzhichao/Desktop/opentiny/web-agent-enterprise/packages/robot-wxt/src/plugins/built-in/ws-bridge/protocol.ts) | 协议常量：端口 18999、版本 1.1.0、CLI 命令模板 |
+| [types.ts](file:///Users/zhengzhichao/Desktop/opentiny/web-agent-enterprise/packages/robot-wxt/src/plugins/built-in/ws-bridge/types.ts) | 所有 JSON-RPC 消息类型与内部消息类型定义 |
+| [host-bash-tool.ts](file:///Users/zhengzhichao/Desktop/opentiny/web-agent-enterprise/packages/robot-wxt/src/plugins/built-in/ws-bridge/host-bash-tool.ts) | execute_host_bash MCP 工具实现 |
+| [bash-guardrail.ts](file:///Users/zhengzhichao/Desktop/opentiny/web-agent-enterprise/packages/robot-wxt/src/plugins/built-in/ws-bridge/bash-guardrail.ts) | Bash 命令风险评级（4级）与硬阻断红线 |
+
+**webmcp-cli**（`packages/webmcp-cli/src/`）
+
+| 文件 | 核心职责 |
+|------|----------|
+| [bridge/bridge-client.ts](file:///Users/zhengzhichao/Desktop/opentiny/next-sdk/packages/webmcp-cli/src/bridge/bridge-client.ts) | ExtensionBridgeClient：Server/Client 自适应双模式 |
+| [mcp/server.ts](file:///Users/zhengzhichao/Desktop/opentiny/next-sdk/packages/webmcp-cli/src/mcp/server.ts) | MCP Server：CDP/WXT 双模式工具注册与 stdio 传输 |
+| [bridge/daemon.ts](file:///Users/zhengzhichao/Desktop/opentiny/next-sdk/packages/webmcp-cli/src/bridge/daemon.ts) | Daemon 管理：PID 文件、端口探测、进程守护 |
