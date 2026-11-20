@@ -1,56 +1,54 @@
 # OpenTiny NEXT-SDK (WebMCP) 开源之夏 2026 赛题规划与竞品对比分析
 
 > [!NOTE]
-> 本文档基于 `@opentiny/next-sdk` 与 `@opentiny/webmcp-cli` 仓库当前真实源码实现进行剖析，结合业界主流 Browser Agent / Web Automation 开源产品横向对比，提炼核心架构短板，并按照**开源之夏（OSPP 2026）**官方标准格式输出三道赛题。
+> 本文档围绕 OpenTiny WebMCP 项目的两大核心能力——**页面感知与交互工具（`page-agent-tool`）**与**命令行自动化工具（`webmcp-cli`）**，对比业界主流开源产品（Playwright MCP、Browser-Use、Stagehand），梳理当前不足，并按照**开源之夏（OSPP 2026）**官方标准格式输出两道赛题。表述上力求通俗清晰，并附带可落地的量化测试验收方式。
 
 ---
 
-## 一、 业界优秀同类型开源产品对比与本项目不足剖析
+## 一、 业界优秀同类型开源产品对比与本项目不足分析
 
-### 1.1 业界标杆开源产品对标矩阵
+### 1.1 业界主流开源产品横向对比
 
-| 对比维度 | Playwright MCP (`@playwright/mcp`) | Browser-Use | Stagehand (Browserbase) | `@mcp-b/webmcp-polyfill` | **OpenTiny WebMCP (本项目现状)** |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **元素引用与索引稳定性** | 基于 Chromium 内部 AXNode / backendDOMNodeId 映射稳定的 `ref`（如 `e12`），局部 DOM 变动不影响全局其他节点 ID | 基于 `backend_node_id` 结合元素哈希签名（Element Hash Signature）追踪跨轮次节点变化 | 基于混合 DOM 快照 + 语义 XPath/CSS 锚点缓存，支持跨渲染周期复用动作节点 | 仅提供 `navigator.modelContext` 标准 API 注册表，不含 A11y 树快照能力 | **每次 `buildA11yTree` 从 `0` 自增分配 `#N`**（`refCounter.value++`），顶部插入 1 个节点导致全树所有 `#N` 偏移 |
-| **页面状态 Diff 算法** | 基于无障碍树结构快照对比与增量区域摘要 | 基于 DOM Tree 节点级对比，仅高亮新增与变更交互元素（`is_new` 标记） | 按视口/容器分块提取，避免全量树对比带来的上下文污染 | 无 | **纯文本行级 `diffLines(prev.yaml, yaml)`**。因 `#N` 顺延，1 个元素变化会导致后续数百行全部变成 `- #k` / `+ #(k+1)`，Diff 完全退化为全量两倍体积 |
-| **CLI / 操作连贯性与顺畅度** | 持久守护进程长连接 + 内置 Actionability 自动等待（Visible/Stable/Enabled/Network） | 支持多动作批处理（Multi-Action per Step：单轮次连续填表+点击），遇到页面重绘自动中断后续批动作 | 原子化的 `act()` / `extract()` / `observe()` 原语，自动处理跨页导航与动画平滑过渡 | 无 CLI | **单次命令重连 CDP（每次 `run` 均 `connectBrowser` + `disconnect`）**；仅支持单步 `action`；导航销毁上下文靠硬编码 `setTimeout(800)`；操作靠固定 `waitForDomSettled(600, 150)` |
-| **生产环境动态工具与路由同步** | 基于 CDP Target/Frame 生命周期事件强同步 | 侧重通用 DOM 操作，无应用内业务 Tool 概念 | 侧重外部自动化，无应用内组件级生命周期绑定 | 提供 `toolchange` 事件与 `AbortSignal` 注销，但无路由屏障与框架生命周期深度集成 | `waitForRouteTools` 需**手动维护静态 `routeToolsMap` 字典**；无法感知异步懒加载组件何时全部挂载完毕；`AgentModelProvider` 不会随 `toolchange` 自动热更新工具集且缺少旧页陈旧工具自动回收机制 |
-| **业务知识 (WebSkill) 与工具协同** | 仅暴露底层浏览器动作工具 | 通过 System Prompt 注入自定义 Action，无结构化分级技能与工具联动 | 通过 Schema 约束提取，无内置 SOP 技能编排 | 无 | `skills/index.ts`（L1/L2/L3 Markdown 读取）与 `document.modelContext` 动态工具**完全割裂**：技能不会随路由动态激活，也未与具体业务工具建立绑定校验与前置就绪检查 |
-
----
-
-### 1.2 本项目三大核心模块的具体源码级不足
-
-#### 1. `page-agent-tool`（无障碍树感知与 Diff 模块）
-* **递增编号雪崩引发 Diff 爆炸（核心痛点）**：在 [`vnode.ts`](file:///Users/zhengzhichao/Desktop/opentiny/next-sdk/packages/next-sdk/page-tools/a11y/vnode.ts#L198-L201) 中，每次调用 `buildA11yTree` 都初始化 `refCounter = { value: 0 }` 并按 DFS 遍历顺序分配 `#0, #1, #2...`；而在 [`page-state-cache.ts`](file:///Users/zhengzhichao/Desktop/opentiny/next-sdk/packages/next-sdk/page-tools/page-state-cache.ts#L51) 中直接使用 `diffLines(this.prev.yaml, yaml)` 对带 `#N` 的 YAML 文本做逐行对比。**后果**：当页面顶部出现一条错误提示、展开一个下拉菜单或某个容器缩进变化 2 个空格时，后面所有未变化交互元素的 `#N` 全部 `+1` 或缩进改变，`diffLines` 会判定整棵树 90% 以上的行被删除并重建，输出的 `diffText` 甚至比 `full` 模式下的 YAML 还要大一倍。
-* **缺乏结构化 AST 级 Diff 与增量语义归并**：当前 Diff 仅输出裸的 `+ line` 和 `- line`，丢失了变更发生所在的父级 Landmark / 容器上下文；同时对于高频微小状态变化（如输入框 `fill` 后的 value 更新、倒计时文本、大表格分页刷新），缺乏语义级的“属性更新（Modified）”表达与局部子树裁剪能力。
-
-#### 2. `webmcp-cli`（页面操作连贯性、顺畅度与执行引擎）
-* **每次 CLI 命令重复建连/断连，冷启动开销高**：在 [`commands/run.ts`](file:///Users/zhengzhichao/Desktop/opentiny/next-sdk/packages/webmcp-cli/src/commands/run.ts#L12-L95) 中，每次执行 `webmcp-cli run` 都会经历 `connectBrowser()`（探测端口 `/json/version`、建立 Puppeteer WebSocket 连接）→ `getTargetPage()` → `injectIntoPage()` → `evaluate()` → `browser.disconnect()`。Agent 连续执行 10 步操作就要经历 10 次完整的 CDP 握手与断开，操作卡顿感明显。
-* **缺乏多步动作批处理（Action Pipelining / Batching）**：当前 `page-agent-tool` 每次只能执行单一动作（如填一个输入框就需要一次完整的 LLM 往返 + CLI 进程启停 + 全树重建）。在登录或复杂表单场景（需连续填写 5 个字段并点击提交），无法像 `Browser-Use` 一样单次下发动作序列，并在检测到 DOM 发生非预期结构弹窗/报错时自动短路（Short-circuit）中断。
-* **跨页跳转与异步渲染等待机制脆弱**：在 [`commands/run.ts`](file:///Users/zhengzhichao/Desktop/opentiny/next-sdk/packages/webmcp-cli/src/commands/run.ts#L69-L72) 与 [`cdp-adapter.ts`](file:///Users/zhengzhichao/Desktop/opentiny/next-sdk/packages/webmcp-cli/src/adapters/cdp-adapter.ts#L130) 中，遇到页面导航导致 `Execution context was destroyed` 时，直接硬编码 `setTimeout(800)`，随后未自动在新页面预注入 WebMCP 并返回新页面首屏状态，迫使 Agent 再多花一轮调用 `state` 和 `browserState`；此外 [`dom.ts`](file:///Users/zhengzhichao/Desktop/opentiny/next-sdk/packages/next-sdk/page-tools/utils/dom.ts#L37) 的 `waitForDomSettled(600, 150)` 仅监听基础 DOM 属性，未感知飞行中的网络请求（In-flight Fetch/XHR）、CSS 过渡动画以及跨页面遮罩/光标（`SimulatorMask`）的平滑连续过渡。
-
-#### 3. `next-sdk` 生产环境落地（动态工具生命周期、路由就绪与 WebSkill 协同）
-* **路由切换时的工具就绪判定过于原始**：在 [`wait-for-route-tools.ts`](file:///Users/zhengzhichao/Desktop/opentiny/next-sdk/packages/next-sdk/page-tools/wait-for-route-tools.ts#L43-L53) 中，`waitForRouteTools(path, routeToolsMap)` 强依赖开发者手工硬编码静态的 `Record<string, string[]>` 映射表，且只支持精确路径匹配。在真实企业级 SPA（Vue Router / React Router 动态参数路由 `/orders/:id`、异步懒加载 Chunk、权限条件渲染组件、微前端子应用）中，开发者根本无法静态枚举每个 URL 最终会挂载多少个工具，也没有**路由级工具注册事务/屏障（Transaction / Barrier）**机制来告知 Agent “新页面的异步组件及工具已全部加载完毕”。
-* **动态工具生命周期泄漏与 Agent 同步断层**：组件卸载若漏传 `AbortSignal` 会导致旧路由的僵尸工具残留在全局 `document.modelContext` 中被大模型误调；同时 [`AgentModelProvider.ts`](file:///Users/zhengzhichao/Desktop/opentiny/next-sdk/packages/next-sdk/agent/AgentModelProvider.ts#L87-L94) 在初始化后不会监听 `document.modelContext` 的 `toolchange` 事件，多步 ReAct 循环中一旦某个工具触发了路由跳转，后续步骤拿到的仍是旧路由的 `allTools` 快照。
-* **WebSkill 与 WebMCP 工具缺乏运行时联动闭环**：[`skills/index.ts`](file:///Users/zhengzhichao/Desktop/opentiny/next-sdk/packages/next-sdk/skills/index.ts#L197) 仅实现了静态 Markdown 的 `get_skill_content` 检索，WebSkill 没有与页面的路由作用域或动态 WebMCP 工具建立声明式绑定（例如：声明某 Skill 依赖哪些 WebMCP 工具、进入特定业务路由时自动向 Agent 渐进式披露当前可用 Skill 与就绪工具、在 Skill 指引下执行工具调用时自动触发路由工具就绪等待）。
+| 对比维度 | Playwright MCP | Browser-Use | Stagehand | **OpenTiny WebMCP (本项目现状)** |
+| :--- | :--- | :--- | :--- | :--- |
+| **页面信息提取与压缩（Token 成本）** | 基于浏览器底层无障碍接口提取结构化快照，自动过滤无关布局层级 | 提取精简的 DOM 可交互元素列表，辅以视觉高亮标记 | 按页面区域分块提取核心要素，避免整页无效文本撑爆大模型上下文 | 将网页转化为无障碍树文本，但在**复杂企业级页面（如大表格、多层嵌套容器）中仍存在较多冗余信息，大模型 Token 消耗偏高** |
+| **元素编号与跨轮次映射** | 为页面元素分配相对稳定的引用编号，局部页面变化不影响其他元素编号 | 结合底层节点标识与特征签名追踪元素，重绘后仍能大概率找回原目标 | 支持语义定位与节点锚点缓存，降低页面局部刷新导致的找不到元素问题 | **每次扫描页面都从 0 重新顺序编号**。页面顶部一旦多出一行提示，后面所有元素的编号全部错位，极易点错或失效 |
+| **页面变化对比（Diff）** | 基于树结构对比，只反馈真正发生变化的区域 | 标记新增与发生变动的元素，引导 AI 关注局部变化 | 按局部容器对比变化，输出简洁 | **按纯文本逐行对比**。因为元素编号一变全变，哪怕页面只改了一个字，对比结果也会显示“全页几百行全部重改”，失去了增量对比的意义 |
+| **元素检索与定位** | 支持按角色、名称、文本精准检索元素快照 | 支持关键词过滤与视觉辅助定位 | 内置自然语言观察（Observe）原语快速锁定目标区域 | 仅支持基础的按行关键词匹配，缺少按页面分区、组件类型、模糊语义的高效检索能力 |
+| **点击/输入/选择及操作连贯性** | 内置智能等待（等待元素可见、可点、动画结束），支持持久连接快速执行 | 支持单次下发一连串动作（如连续填完多个输入框再点击提交），遇到弹窗自动停下 | 封装了高可靠性的点击与输入原语，自动处理页面跳转与异步加载过渡 | **每次只能单步执行一个动作**；在现代前端框架的复杂组件（自定义下拉框、富文本、动态表单）上偶发操作不生效；跨页面跳转时容易出现等待断层与卡顿 |
 
 ---
 
-## 二、 开源之夏 2026 三道赛题详情
+### 1.2 本项目核心不足总结
+
+1. **`page-agent-tool`（页面感知与交互全链路）的四大短板：**
+   - **正确性不足**：把真实网页转化为 AI 可读的“精简页面结构树”时，遇到复杂的自定义组件、动态弹窗、嵌套表格或图标按钮，偶发漏识别、名称提取不准或把无关装饰内容加进来的情况；同时，点击、输入、下拉选择等操作在一些复杂前端框架组件上偶发触发不成功。
+   - **执行效率不高**：大页面下的无障碍树生成与对比耗时有待优化；**搜索能力**较弱，难以在庞大页面中一步锁定目标区域；连续操作间缺乏高效衔接，容易产生多次无效的全页重扫。
+   - **稳定性薄弱**：元素编号与真实网页节点缺少稳定的绑定关系，**页面发生一点微小变化（如出现一条校验提示），就会引起所有元素编号顺延改变，导致后续的“增量对比（Diff）”完全失效**，也容易让 AI 在连续操作中点错目标。
+   - **LLM Token 消耗量偏高**：全量页面树存在冗余文本与重复列表结构；更严重的是，微小的局部变化会触发“Diff 爆炸”，返回给大模型的差异内容体积甚至超过全量页面，显著拉高推理成本与上下文窗口占用。
+
+2. **`webmcp-cli`（命令行操控与多步自动化）的体验瓶颈：**
+   - **多次命令之间缺乏流畅衔接**：每次在终端执行命令都要重新建立浏览器连接，连续操作多步时耗时明显。
+   - **多步操作不够顺滑**：不支持把一套连贯动作（比如“填账号 -> 填密码 -> 点击登录”）合并执行；遇到点击后触发网页跳转、数据异步加载或过渡动画时，现有的固定时间等待方式要么等太久显得卡顿，要么没等页面加载完就过早操作导致报错。
 
 ---
 
-### 赛题一：`page-agent-tool` 稳定元素标识与无障碍树 AST 级语义 Diff 引擎
+## 二、 开源之夏 2026 赛题详情
 
-**项目名称：** OpenTiny WebMCP 页面感知引擎升级：基于稳定引用的无障碍树 AST 级语义 Diff 算法
+---
+
+### 赛题一：`page-agent-tool` 页面感知与交互引擎全链路升级（正确性、执行效率、稳定性、Token 消耗）
+
+**项目名称：** OpenTiny WebMCP 页面感知与交互引擎升级：无障碍树全链路优化与高可靠 DOM 交互
 
 **项目导师：** 待填写（OpenTiny 核心维护者）
 
 **项目描述：**
-`@opentiny/next-sdk` 内置的 `page-agent-tool` 通过提取页面的语义化 ARIA 无障碍树（YAML 格式）并在交互后返回增量 Diff，帮助 AI Agent 以低 Token 消耗感知网页变化。然而，当前实现（`page-tools/a11y/` 与 `page-state-cache.ts`）在每次构建无障碍树时均采用从 `0` 开始的深度优先顺序自增编号（`#0, #1, #2...`），并使用基于纯文本行的 `diffLines` 算法计算差异。这种设计存在严重的“编号雪崩”缺陷：当页面顶部仅插入一个错误提示或展开一个小型菜单时，后续所有未发生变化的可交互元素索引 `#N` 全部发生偏移，导致整棵树几乎所有行都被判定为“删除并新增”，输出的 Diff 体积甚至超过全量树的两倍，不仅浪费大量 LLM Token，还导致旧索引大面积失效。
+在 AI Agent 操控网页的场景中，`page-agent-tool` 扮演着 AI 的“眼睛”和“双手”：它负责把复杂的网页 DOM 转化为 AI 容易读懂的无障碍结构树（涵盖生成、信息提炼、体积压缩、增量对比 Diff、内容搜索，以及与真实网页元素的一一映射），并代理 AI 完成点击、输入、下拉选择、滚动等页面操作。
 
-本项目参考 Playwright MCP、Browser-Use 等业界前沿方案，旨在为 `page-agent-tool` 设计一套**跨渲染周期的稳定元素引用机制（Stable Element Reference）**与**基于 VNode AST 的结构化语义 Diff 引擎**，彻底解决页面局部微调引发全局 Diff 爆炸的问题，在复杂动态网页上实现 70% 以上的增量 Token 压缩率。
+目前该工具在实际复杂网页中面临诸多挑战：例如**当页面仅仅发生了一点微小变化时，现有的对比算法就会因为元素重新编号而产生极其庞大的差异结果（Diff 爆炸）**，不仅造成严重的 LLM Token 浪费，还容易引发元素定位失效；在面对复杂网页时，树结构的提炼压缩与搜索效率不够高；在执行连续的点击、输入、选择等操作时，偶发映射错位或操作不连贯。
+
+本项目旨在对标业界顶尖开源方案（如 Playwright MCP、Browser-Use），从**正确性、执行效率、稳定性、LLM Token 消耗量**四个核心维度出发，对 `page-agent-tool` 从“页面信息生成 -> 提炼与压缩 -> 增量 Diff 对比 -> 快速搜索 -> 真实 DOM 映射 -> 点击/输入/选择连续操作”进行全链路升级，让 AI 看得更准、用得更省、跑得更快、操作更稳。
 
 **支持架构：** RISC-V64
 
@@ -58,39 +56,52 @@
 
 **开发周期：** 3个月
 
-**技术领域标签：** AI Agent、前端工程化、Web 无障碍（A11y）、树 Diff 算法、WebMCP
+**技术领域标签：** AI Agent、浏览器自动化、Web 无障碍（A11y）、前端工程、算法优化
 
 **编程语言标签：** TypeScript、JavaScript
 
 **项目产出要求：**
-1. **稳定元素标识分配器（Stable Ref Allocator）**：在 `packages/next-sdk/page-tools/a11y/` 中实现跨轮次稳定的元素索引分配机制（基于 WeakMap DOM 实例缓存 + 结构路径/属性指纹回退），确保页面局部 DOM 增删不会导致未变更元素的 `#N` 编号发生雪崩偏移，并支持对重新渲染替换的同语义节点进行平滑引用继承。
-2. **基于 VNode AST 的结构化语义 Diff 引擎**：重构 `PageStateCache`，废弃直接对含动态编号的 YAML 字符串做 `diffLines` 的方案，实现基于无障碍树 `VNode` 的树级最小编辑距离/分层匹配算法，精确区分节点的**新增（Added）、移除（Removed）、状态/属性变更（Modified，如 `value`/`checked`/`expanded` 变化）与移动（Moved）**。
-3. **高信噪比增量序列化格式**：设计面向 LLM 友好的紧凑型 Diff 输出协议（保留变更节点所属的最小祖先 Landmark / 容器上下文路径，折叠未变更兄弟子树，支持列表/表格批量变更折叠摘要），并兼容现有的 `responseMode: 'diff' | 'full' | 'both'` 接口契约。
-4. **完备的 Spec 文档、单元测试与基准评测集**：遵循仓库 `AGENTS.md` 规范，在 `packages/next-sdk/specs/` 下沉淀完整的需求、架构设计与任务拆解 Spec；在 `packages/next-sdk/test/page-tools/` 编写覆盖局部插入、表单校验报错、弹窗展开、虚拟列表滚动等典型场景的测试与 Benchmark 脚本，证明局部变更场景下 Diff Token 消耗相比现有实现降低 70% 以上，且在 RISC-V64 Linux 环境下通过全部测试。
+1. **正确性提升（高准确度的信息提炼与高可靠交互动作）**：
+   - 优化无障碍树的生成与提炼规则，准确识别各类主流前端组件库中的自定义按钮、输入框、下拉框、表格、弹窗与提示信息，确保不丢关键信息、不错认交互元素，并与真实 DOM 保持精准映射。
+   - 增强点击（click）、输入（fill）、选择（select）、悬停（hover）等操作在各类现代网页框架上的兼容性和准确性，自动等待操作后的页面异步渲染完成，确保每次交互都能真实生效并拿到最新页面反馈。
+2. **执行效率提升（极速解析、结构化搜索与操作连贯性）**：
+   - 优化无障碍树生成与增量对比的计算耗时，避免在大体量页面中出现明显卡顿。
+   - 增强页面搜索（search）能力，支持按角色、页面分区、模糊关键词快速定位目标元素及其上下文。
+   - 提升连续点击、输入、选择等操作之间的衔接顺畅度与错误自愈能力，减少无效的重复全页扫描。
+3. **稳定性提升（稳定的元素映射与精准增量 Diff）**：
+   - 改进页面元素与编号之间的映射机制，保证页面局部发生变化（如弹出提示、展开菜单、局部刷新）时，未变化的元素依然保持原有编号，彻底解决“一处微调、全页编号错位”的问题。
+   - 升级页面状态对比（Diff）算法，从原来的“纯文本逐行对比”升级为“基于树结构的语义对比”，准确识别哪些元素是新增的、删除的或仅仅是状态/文字变了，做到“页面微调只输出几行真实变化”。
+4. **LLM Token 消耗量优化（全量高压缩 + 增量极简输出）**：
+   - 优化全量无障碍树的提炼与压缩策略（如智能折叠重复列表项、合并无语义的冗余嵌套层级、过滤纯装饰性噪音），在不丢失关键交互与阅读信息的前提下显著降低全量输出体积。
+   - 结合稳定编号与语义 Diff，消除局部变动导致的冗余差异输出，大幅压低多轮连续对话交互中的累计 Token 消耗。
+5. **四维度量化测试套件、基准评测报告与文档**：
+   - 搭建一套可重复运行的测试与基准评测套件，更新项目功能说明文档，并在 RISC-V64 环境下验证通过。测试套件须明确覆盖并量化验证以下四个维度：
+     - **正确性验证**：准备典型复杂页面测试集（含表单校验、自定义下拉框、弹窗遮罩、富文本、嵌套表格、动态显隐区域），断言生成树对关键交互元素和可读文本的召回率/准确率，并逐一验证点击、输入、选择、悬停操作后真实 DOM 状态与预期完全一致。
+     - **执行效率验证**：在中等规模（约 500 个 DOM 节点）和大型企业后台页面（2000+ DOM 节点）上运行基准测试，记录单次“建树 + 压缩 + Diff”以及关键词搜索的平均耗时与 P95 耗时，验证相较优化前耗时持平或显著下降（千级节点单次处理控制在毫秒级体验区间，不阻塞页面主线程）。
+     - **稳定性验证**：构造高频扰动测试用例（在页面顶部插入错误提示、展开侧边栏、表格新增/删除首行、组件局部重渲染），对比变化前后未变动元素的编号保持率（要求未变动核心交互元素编号不发生雪崩偏移），并验证连续多轮“感知 -> 操作 -> Diff -> 再操作”链路中不因误偏移产生失效点击。
+     - **LLM Token 消耗量验证**：引入标准分词计数工具（如 `tiktoken` 或主流大模型 Tokenizer 估算器），在相同基准网页与相同多步任务剧本下，对比优化前后的**首次全量树 Token 数**、**局部微调单次 Diff Token 数**以及**完整多步任务累计 Token 消耗**，输出前后对比评测报告（目标：局部变更场景下的 Diff Token 消耗相比优化前降低 70% 以上，全量树体积在复杂列表/表格页显著瘦身）。
 
 **项目技术要求：**
-1. 精通 TypeScript 与浏览器 DOM / Shadow DOM API，深入理解 W3C ARIA 无障碍树规范与 AccName 计算机制。
-2. 扎实的数据结构与算法功底，熟悉虚拟 DOM Diff、树编辑距离（Tree Edit Distance）或 LCS（最长公共子序列）算法及其时间复杂度优化（确保千级 DOM 节点页面单次构建 + Diff 耗时控制在 30ms 以内）。
-3. 了解 LLM Agent 浏览器自动化（如 Playwright MCP、Browser-Use）的工作原理与上下文 Token 优化策略。
-4. 具备在 RISC-V64 架构（或 QEMU / VisionFive2 / Milk-V 等 RISC-V 开发环境）下使用 Node.js / Vitest 进行跨架构构建与验证的能力。
+1. 熟练掌握 TypeScript / JavaScript，熟悉浏览器 DOM API、事件机制与常见前端框架（Vue / React 等）的页面渲染特点。
+2. 具备良好的数据结构与算法基础，理解树形结构的遍历、剪枝、搜索与差异对比（Diff）基本原理。
+3. 对 AI Agent 操控浏览器的基本流程和大模型 Token 成本优化有一定了解，善于从大模型视角精简输入输出信息。
+4. 了解 Linux 基础环境操作，能够在 RISC-V64 架构环境（或模拟器）下运行 Node.js 并完成自动化测试验证。
 
-**项目成果仓库(PR提交地址）：** https://github.com/opentiny/next-sdk
+**项目成果仓库(PR提交地址）：** https://github.com/opentiny/webmcp-sdk
 
 ---
 
-### 赛题二：`webmcp-cli` 高连贯性动作流水线与零断层浏览器操控引擎
+### 赛题二：`webmcp-cli` 页面操作连贯性与流畅度全面升级
 
-**项目名称：** OpenTiny WebMCP CLI 操控体验升级：长连接守护、多步动作流水线与跨页丝滑交互引擎
+**项目名称：** OpenTiny WebMCP CLI 操控体验升级：多步连贯执行、跨页平滑衔接与低延迟浏览器控制
 
 **项目导师：** 待填写（OpenTiny 核心维护者）
 
 **项目描述：**
-`@opentiny/webmcp-cli` 是面向第三方 AI Agent（如 Claude Code、Cursor、Antigravity）的浏览器自动化命令行与 MCP Server 工具，支持 CDP 直连与 WXT 扩展桥接双模式。在实际多步网页操作中，当前实现在**操作连贯性与视觉/执行顺畅度**上存在明显瓶颈：
-1. **连接与注入开销大**：CDP 模式下每次执行 `webmcp-cli run` 都会重新探测端口、建立并断开 Puppeteer 连接；
-2. **单步交互碎片化**：不支持多动作连续批处理（如填写 4 个表单项并点击提交需经历 5 次独立进程调用与 5 次全量无障碍树重建）；
-3. **跨页导航与异步等待生硬**：工具触发页面跳转导致上下文销毁时，仅依赖硬编码 `setTimeout(800)` 且未自动衔接新页面的脚本注入与状态采集；`waitForDomSettled` 仅监听简单 DOM 变动，未联动飞行中的网络请求（Fetch/XHR）与 CSS 动画，导致 Agent 经常在骨架屏或动画中途过早抓取残缺状态；同时 `SimulatorMask` 仿真光标在连续动作之间缺乏平滑轨迹衔接。
+`@opentiny/webmcp-cli` 是一款让开发者与各类第三方 AI 助手通过命令行或 MCP 协议直接操控浏览器的工具（支持后台独立浏览器与控制用户当前真实浏览器两种模式）。在实际让 AI 完成一项完整网页任务（例如：打开网站 -> 搜索内容 -> 连续填写多行表单 -> 点击提交并跳转到结果页）时，当前工具在**操作的连贯性和顺畅度**上还有较大的提升空间：
+一方面，每次执行单条命令都会经历繁琐的连接建立与断开，且每次只能执行单一动作，导致连续填表或连续点击时有明显的停顿感；另一方面，当点击操作触发了网页跳转、数据异步加载或动画切换时，工具缺乏聪明的等待与自动衔接机制，常常需要 AI 额外再去查询页面状态，甚至因为页面还没加载完就过早操作而中断报错。
 
-本项目旨在对标 Browser-Use 与 Stagehand，为 `webmcp-cli` 与 `page-tools` 打造一套**低延迟会话复用、智能动作流水线（Action Pipeline）、自适应页面稳态等待与平滑视觉反馈**的高顺畅度操控引擎。
+本项目旨在参考业界优秀浏览器自动化工具的交互体验，全面打磨 `webmcp-cli` 的操作连贯性与执行顺畅度，实现“连接零感知、多步一气呵成、跨页无缝接力、视觉反馈丝滑”的浏览器操控体验。
 
 **支持架构：** RISC-V64
 
@@ -98,62 +109,31 @@
 
 **开发周期：** 3个月
 
-**技术领域标签：** CLI 工具、Browser Automation、Chrome DevTools Protocol (CDP)、MCP Server、AI Agent
+**技术领域标签：** CLI 命令行工具、浏览器自动化、AI Agent 工具链、MCP 协议
 
 **编程语言标签：** TypeScript、Node.js
 
 **项目产出要求：**
-1. **多步动作流水线（Action Batching & Short-circuiting）**：扩展 `page-agent-tool` 与 `webmcp-cli run`，支持单次调用下发连续动作序列（如 `fill -> fill -> select -> click`）。在流水线执行期间，若某一步触发了页面弹窗（Dialog）、表单校验错误（ValidationError）、URL 跳转或目标元素结构突变，引擎须自动短路（Short-circuit）中断剩余未执行动作，并立即返回精准的中断现场状态与已完成步骤报告。
-2. **跨页导航无缝接力与智能稳态等待（Smart Actionability & Settled Wait）**：升级 `waitForDomSettled` 与 CDP/WXT 调用链路，综合感知 DOM Mutation、关键网络请求空闲（In-flight XHR/Fetch 计数）、元素可见性与动画过渡结束；当操作触发跨页跳转（Context Destroyed / History Push）时，自动完成新页面生命周期等待、`webmcp-polyfill` 及领域工具即时重注入，并在同一次命令响应中直接带回新页面的首屏感知结果，消除“跳转后再手动查一次 state”的断层。
-3. **CLI 本地会话加速与平滑视觉仿真轨迹**：优化 `webmcp-cli` 连续命令执行的连接复用机制，将连续单步 CLI 调用通信开销降低 60% 以上；优化 `SimulatorMask` 在连续动作流水线中的光标移动插值轨迹与高亮边框过渡，避免遮罩与光标在连续操作间频繁闪烁。
-4. **跨平台/跨架构测试与文档更新**：补充 Vitest 单元测试与端到端浏览器自动化测试（涵盖多步表单连填、异步加载列表、跨页跳转接力场景），更新 `webmcp-cli-cdp` 与 `webmcp-cli-wxt` Skill 指引文档，确保在 RISC-V64 架构下完整编译通过并稳定运行。
+1. **多步连贯操作支持（动作批量执行与智能急停）**：
+   - 支持在一次命令调用中传入一连串连续的页面操作（例如一次性完成多个输入框的填写、下拉框选择和最终按钮点击），大幅减少 AI 反复调用工具的等待回合。
+   - 具备智能安全中断能力：在连续执行多步动作的过程中，一旦检测到网页突然弹出报错提示、确认对话框或页面结构发生意外跳转，能够立即自动停下后续动作，并把当前最新的页面情况准确反馈给 AI。
+2. **跨页跳转无缝接力与智能加载等待**：
+   - 升级操作后的页面等待机制，不再依赖死板的固定时间等待，而是能够自动判断页面网络请求是否加载完成、页面内容与动画是否已经稳定。
+   - 当某个点击或提交动作触发了网页跳转到新页面时，工具能自动等待新页面就绪、自动完成所需环境的初始化，并在同一次操作结果中直接返回新页面的内容状态，让跨页操作像在同一个页面里一样连贯自然。
+3. **命令行快速响应与丝滑的视觉动画反馈**：
+   - 优化命令行工具在连续调用时的浏览器连接复用机制，消除每次执行命令重复握手带来的卡顿，将连续命令的响应速度提升 60% 以上。
+   - 优化页面上的 AI 仿真光标与高亮框在连续操作过程中的移动过渡效果，避免连续动作之间出现视觉闪烁或突兀跳动。
+4. **端到端测试验证体系与使用指南**：
+   - 更新 CLI 工具的使用说明文档，并在 RISC-V64 架构环境下编译和运行通过。同时需搭建覆盖全产出项的端到端自动化测试集，明确验证以下四个场景：
+     - **多步批处理与智能急停验证**：搭建包含多字段表单的本地测试页，编写自动化用例一次性下发“填写 4 个输入框 -> 下拉选择 -> 点击提交”的动作序列，验证单次命令即可完整走通且所有表单值准确生效；再构造中途异常场景（如第 2 步填写非法格式触发即时校验弹窗，或第 2 步点击意外触发页面跳转），断言第 3 步及之后的动作被立即短路跳过，且返回结果清晰标明“已执行到哪一步、因何中断、当前最新页面状态”。
+     - **智能等待与异步加载验证**：搭建模拟慢接口（延迟 500ms～1500ms 返回列表数据）与骨架屏/过渡动画的测试页，验证点击触发加载后，工具不会因固定超时过短而抓到空白骨架屏，也不会在接口 100ms 快速返回时白白死等，而是精准在数据渲染稳定后立刻返回完整的目标页面内容。
+     - **跨页跳转无缝接力验证**：编写涵盖普通链接跳转、表单提交跳转、前端单页路由切换三类场景的测试用例，验证点击触发跳转后不会抛出“页面上下文已销毁”异常，且无需人工再次执行初始化或查询状态命令，单次调用即可直接返回新页面的 URL、标题、可用工具及首屏无障碍状态，并可紧接着对新页面元素继续操作。
+     - **连接复用提速与视觉平滑验证**：设计连续执行 10 次单步 CLI 命令的耗时对比基准脚本，对比优化前后的总耗时与单次命令平均延迟，验证连续调用通信耗时降低 60% 以上；在有界面测试中通过状态采样或录屏检查，验证连续动作执行期间 AI 仿真光标与遮罩层保持平滑连续过渡，无反复销毁重建导致的界面闪烁。
 
 **项目技术要求：**
-1. 熟练掌握 Node.js、TypeScript、Puppeteer Core 及 Chrome DevTools Protocol (CDP) 底层会话与 Target 生命周期管理。
-2. 深入理解现代前端框架（Vue / React / Angular）的异步渲染机制、浏览器事件循环、MutationObserver、PerformanceObserver 及网络拦截原理。
-3. 熟悉 Model Context Protocol (MCP) 标准协议及 Chrome Extension (Manifest V3 / WXT) WebSocket 通信机制。
-4. 具备在 RISC-V64 Linux 环境下构建 Node.js CLI 工具与运行无头 Chromium / 集成测试的实践能力。
+1. 熟练掌握 TypeScript 与 Node.js 开发，熟悉命令行工具开发与异步编程。
+2. 了解 Puppeteer / Playwright 等浏览器自动化工具的基本使用与原理，理解网页加载生命周期、网络请求与页面跳转过程。
+3. 了解 MCP（Model Context Protocol）协议或浏览器扩展通信的基本概念。
+4. 能够在 RISC-V64 Linux 环境（或模拟器）下完成 Node.js 项目的构建与自动化测试验证。
 
-**项目成果仓库(PR提交地址）：** https://github.com/opentiny/next-sdk
-
----
-
-### 赛题三：`next-sdk` 生产级 WebMCP 动态工具生命周期治理与 WebSkill 协同编排框架
-
-**项目名称：** OpenTiny WebMCP 生产环境落地架构：SPA 动态路由工具确定性同步与 WebSkill 协同编排框架
-
-**项目导师：** 待填写（OpenTiny 核心维护者）
-
-**项目描述：**
-当企业级单页应用（SPA）在生产环境接入 `@opentiny/next-sdk` 的内置 WebMCP（`document.modelContext`）时，面临三大落地难题：
-1. **动态工具与组件生命周期脱节**：生产环境的工具往往随业务组件、权限状态、异步弹窗动态注册与卸载，若缺乏声明式生命周期绑定，极易产生旧页面的“僵尸工具”残留或同名工具冲突；
-2. **路由切换时的工具就绪判定不可靠**：现有的 `waitForRouteTools` 强依赖人工维护静态的 `routeToolsMap` 字符串列表，无法应对动态参数路由（如 `/order/:id`）、懒加载异步分包（Async Chunk）以及微前端子应用场景——当 Agent 触发路由跳转后，无法准确知晓新页面的异步组件及其 WebMCP 工具何时真正注册完毕；
-3. **WebSkill 业务知识与动态工具割裂**：现有的 `skills/` 模块仅提供静态 Markdown 文档读取（`get_skill_content`），未与当前激活路由及页面实时注册的 WebMCP 工具建立协同关系，导致大模型或加载了过多无关业务 Skill，或在未加载业务 SOP 规范及前置工具未就绪时盲目调用工具。
-
-本项目旨在为 `@opentiny/next-sdk` 构建一套面向生产环境的**动态工具生命周期管理、路由级工具就绪屏障（Route Tool Readiness Barrier）以及 WebSkill 与 WebMCP 工具的动态协同编排机制**，并提供完整的多路由企业级实战样板。
-
-**支持架构：** RISC-V64
-
-**项目综合难度：** 进阶
-
-**开发周期：** 3个月
-
-**技术领域标签：** WebMCP、AI Agent 架构、前端框架生命周期（Vue3/React）、WebSkill 编排、生产级 SDK
-
-**编程语言标签：** TypeScript、Vue3 / JavaScript
-
-**项目产出要求：**
-1. **生产级动态工具注册与作用域治理机制**：在 `@opentiny/next-sdk` 中设计支持路由作用域（Route Scope）与组件生命周期自动绑定的工具注册与管理 API（提供框架无关的核心事务控制器及 Vue3 Composition API 如 `useWebMcpTool` / `useRouteToolBarrier` 封装），确保路由离开或组件卸载时自动清理过期工具，杜绝“僵尸工具”污染。
-2. **路由切换工具就绪屏障（Deterministic Route Readiness Barrier）**：重构并演进 `waitForRouteTools`，摆脱纯手工硬编码静态工具名清单的限制。支持动态路由模式匹配（Pattern Matching）、异步组件挂起计数（Pending Tool Registration Counter / Promise Barrier）以及路由切换静默期稳定检测（Settled Detection），让 Agent 在执行路由跳转后能确定性地等待新页面所有异步业务工具挂载完毕后再发起下一步推理。
-3. **`AgentModelProvider` 响应式工具流与 WebSkill 联动编排**：
-   - 打通 `document.modelContext` 的 `toolchange` 事件与 `AgentModelProvider`，支持在多步对话/ReAct 循环跨路由跳转后，无需重启会话即可动态热刷新当前可用工具集；
-   - 升级 `skills/` 模块，建立 **WebSkill 与路由/WebMCP 工具的关联契约**（在 Skill 元数据或注册配置中声明适用路由规则与关联的 `requiredTools`），实现按当前路由上下文向 Agent 渐进式披露推荐 Skill、并在 Skill 执行阶段自动校验与等待关联 WebMCP 工具就绪。
-4. **生产级落地样板、Spec 与文档**：在 `packages/next-sdk/specs/` 下完成完整架构 Spec；在 `packages/next-sdk/test/` 下编写覆盖异步路由切换、懒加载工具注册、旧工具自动卸载及 WebSkill 联动的完备测试；在仓库示例工程（如 `playground` 或 `doc-ai`）中落地一个包含多路由异步加载、权限动态工具与业务 WebSkill（如订单->价保跨页流转）的生产级参考示例，并补齐 VitePress 用户落地指南（`docs/webmcp-sdk/`）。所有构建与测试须在 RISC-V64 环境下验证通过。
-
-**项目技术要求：**
-1. 精通 TypeScript 与现代前端工程架构（Vue 3 响应式原理、Vue Router / History API、异步组件与微前端生命周期）。
-2. 深入理解 `@opentiny/next-sdk` 的 `initializeBuiltinWebMCP`、`document.modelContext` 规范及 Vercel AI SDK（`streamText` / `dynamicTool`）多轮工具调用机制。
-3. 具备良好的 SDK API 设计能力，能够兼顾框架无关的核心层（Core）与框架集成层（Vue/React Adapter）的解耦以及向后兼容性。
-4. 熟悉 RISC-V64 架构下的前端工具链（Node.js、pnpm、Vite、Vitest）运行与调试。
-
-**项目成果仓库(PR提交地址）：** https://github.com/opentiny/next-sdk
+**项目成果仓库(PR提交地址）：** https://github.com/opentiny/webmcp-sdk
